@@ -6,7 +6,7 @@ WORKDIR /opt/wallbox-ui
 # Don't copy everything initially to enable better build caching
 COPY ./requirements.txt /opt/wallbox-ui/
 RUN pip install --upgrade pip && \
-    pip install daphne psycopg2-binary -r requirements.txt
+    AUTOBAHN_USE_NVX=0 pip install daphne psycopg2-binary -r requirements.txt
 
 COPY . /opt/wallbox-ui
 RUN useradd --system pythonUser --home /opt/wallbox-ui && \
