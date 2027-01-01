@@ -17,10 +17,20 @@ updates:
     schedule:
       interval: "monthly"
   - package-ecosystem: "pip"
-    directory: "/frontend"
+    # The frontend image collects the static files of the Django admin, so both
+    # directories must use the same Django version. Handling them in one entry
+    # with a group makes Dependabot bump Django in a single PR.
+    directories:
+      - "/frontend"
+      - "/backend"
     schedule:
       interval: "monthly"
-  - package-ecosystem: "pip"
-    directory: "/backend"
-    schedule:
-      interval: "monthly"
+    groups:
+      django:
+        patterns:
+          - "django"
+      # Groups only apply to one type of update, so security fixes need their own
+      django-security:
+        applies-to: security-updates
+        patterns:
+          - "django"
