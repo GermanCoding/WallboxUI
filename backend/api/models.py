@@ -232,9 +232,49 @@ class ChargeSession(models.Model):
             return SESSION_STATUS_UNKNOWN
 
 
+# All measurements recorded during one charge session. Only exists if there is at least one measurement: Measurements can
+# not be retrieved retroactively, so sessions may have none (or only some) of them if we weren't running at the time.
+# This is deliberately not linked to ChargeSession, which is only created once the session has ended.
+class MeasurementSeries(models.Model):
+    class Meta:
+        verbose_name_plural = "Measurement series"
+        constraints = [
+            models.UniqueConstraint(fields=['wallbox', 'sessionID'], name="%(app_label)s_%(class)s_unique")
+        ]
+
+    # The unique constraint already provides an index that starts with the wallbox
+    wallbox = models.ForeignKey(Wallbox, on_delete=models.PROTECT, db_index=False)
+    sessionID = models.BigIntegerField()
+
+    def __str__(self):
+        return f"{self.wallbox_id}/{self.sessionID}"
+
+
+# A single point in time of a measurement series. There may be many of these, so values are stored as integers in the
+# units used by the wallbox. Think twice before adding an index, in particular on columns changed by MeasurementRecorder.
+class Measurement(models.Model):
+    series = models.ForeignKey(MeasurementSeries, on_delete=models.CASCADE, related_name="measurements")
+    timestamp = models.DateTimeField()
+    # Milliampere
+    phase1_current = models.IntegerField()
+    phase2_current = models.IntegerField()
+    phase3_current = models.IntegerField()
+    # Volt
+    phase1_voltage = models.SmallIntegerField()
+    phase2_voltage = models.SmallIntegerField()
+    phase3_voltage = models.SmallIntegerField()
+    # Effective power of all phases combined, in milliwatt
+    power = models.IntegerField()
+
+    def __str__(self):
+        return f"{self.series_id}@{self.timestamp}"
+
+
 # Don't show sensitive tables in the admin UI. This makes it harder to perform accidental modifications.
 # (But do show it for development purposes)
 if settings.DEBUG:
     admin.site.register(ChargeSession)
     admin.site.register(Wallbox)
+    admin.site.register(MeasurementSeries)
+    admin.site.register(Measurement)
 admin.site.register(RFIDToken)

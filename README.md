@@ -15,6 +15,8 @@ with real-time data about your wallbox.
 - Retrieve charge session logs from the wallbox for long-term storage, display and backup
     - Supports all information provided by the Keba UDP protocol: Session start/stop times, charged energy, energy meter
       at start, charging current, stop reason, RFID authorization code
+- Graph of power, current and voltage over time, for the running and all past charge sessions (recorded while the
+  backend is running, can't be retrieved retroactively)
 - Export of charge sessions as csv (e.g. for billing)
 - Status display of wallbox displaying current information (eletrical information, current charge status, energy meter,
   cable and system status, and more)

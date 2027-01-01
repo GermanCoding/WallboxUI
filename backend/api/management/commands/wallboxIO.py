@@ -12,6 +12,7 @@ import urllib.request
 import asyncudp
 from django.core.management import BaseCommand
 
+from api.measurements import MeasurementRecorder
 from api.models import Wallbox, ChargeSession, RFIDToken, WALLBOX_TIME_NTP, SERVER_TIME, SESSION_CABLE_UNPLUGGED, \
     SESSION_CARD_DEAUTH, TIME_UNKNOWN, SESSION_RUNNING, SESSION_STATUS_UNKNOWN
 from backend.settings import WALLBOX_IP, HEALTHCHECK_URL
@@ -23,7 +24,10 @@ LOCAL_IP = "0.0.0.0"
 SOURCE = (LOCAL_IP, WALLBOX_PORT)
 
 PROBE_INTERVAL = 3600
-PROBE_INTERVAL_RUNNING = 60
+# While charging
+PROBE_INTERVAL_RUNNING = 30
+# While a session is open, but the vehicle isn't charging (e.g. because it is full)
+PROBE_INTERVAL_SESSION_IDLE = 300
 MIN_WAIT = 0.1
 RESPONSE_TIMEOUT = 5
 
@@ -197,10 +201,51 @@ async def update_from_report(report):
     await wallbox.asave()
 
 
+def is_energy_update(message):
+    """Energy meter updates are sent constantly while charging. All other progress reports are state changes."""
+    return bool(json.loads(message).get("E pres", None))
+
+
+def is_session_running(report):
+    """Whether report 100 describes a session that hasn't ended yet. Note: The stop reason is not reliable here."""
+    return int(report['Session ID']) >= 1 and int(report['ended[s]']) == 0
+
+
+def describe_changes(old, new):
+    """Short summary of all changed report fields, or None if there are none."""
+    changes = [f"{key}: {old.get(key)} -> {value}" for key, value in new.items()
+               # The uptime always changes
+               if key != "Sec" and old.get(key) != value]
+    return ", ".join(changes) if changes else None
+
+
 class WallboxCommunicator:
     def __init__(self, socket):
         self.last_state = None
+        self.session_active = False
+        # Set if the wallbox reported a state change while we were waiting for the response to something else
+        self.missed_state_change = False
+        self.recorder = MeasurementRecorder()
+        self.last_reports = {}
+        self.last_skipped_session = None
         self.sock = socket
+
+    def probe_interval(self):
+        if self.last_state == 3:
+            return PROBE_INTERVAL_RUNNING
+        if self.session_active:
+            return PROBE_INTERVAL_SESSION_IDLE
+        return PROBE_INTERVAL
+
+    def log_report(self, name, report):
+        previous = self.last_reports.get(name)
+        self.last_reports[name] = report
+        if previous is None:
+            print(f"{name}: {json.dumps(report, indent=4)}")
+            return
+        changes = describe_changes(previous, report)
+        if changes:
+            print(f"{name} changed: {changes}")
 
     async def _send(self, message, response_validator):
         resend = True
@@ -219,6 +264,12 @@ class WallboxCommunicator:
             response = data.decode("utf-8")
             if addr != DESTINATION:
                 print(f"Received packet from unauthorized address {addr}, ignoring")
+                continue
+            if validate_progress_report(response):
+                # Not a response, but an unsolicited message that happened to arrive right now
+                if not is_energy_update(response):
+                    print(f"Received status message {response} while waiting for a response, will probe again")
+                    self.missed_state_change = True
                 continue
             if not response_validator(response):
                 print(f"Response received did not pass validation, ignoring")
@@ -239,7 +290,9 @@ class WallboxCommunicator:
             if entry["reason"] not in [1, 10] and int(entry["ended[s]"]) == 0:
                 # Charging session is still running (note that this has been observed to use undocumented reason IDs)
                 # Skip it for now
-                print(f"Debug: Skipping currently running session {session_id}")
+                if session_id != self.last_skipped_session:
+                    print(f"Debug: Skipping currently running session {session_id}")
+                    self.last_skipped_session = session_id
                 continue
             if await ChargeSession.try_find_session(session_id):
                 # We already know this session, so we also know all subsequent ones.
@@ -250,16 +303,21 @@ class WallboxCommunicator:
             await add_charge_session(entry)
 
     async def probe(self):
+        self.missed_state_change = False
         await self._send(BUILDUP, validate_anything)
         system_status = json.loads(await self._send(SYSTEM_STATUS, validate_system_status))
-        print(f"System status: {json.dumps(system_status, indent=4)}")
+        self.log_report("System status", system_status)
         config_status = json.loads(await self._send(CONFIGURATION_STATUS, validate_config_status))
-        print(f"Config status: {json.dumps(config_status, indent=4)}")
+        self.log_report("Config status", config_status)
         self.last_state = int(config_status['State'])
         charging_status = json.loads(await self._send(CHARGING_STATUS, validate_charging_status))
-        print(f"Charging status: {json.dumps(charging_status, indent=4)}")
+        self.log_report("Charging status", charging_status)
         current_session = json.loads(await self._send(CURRENT_SESSION_STATUS, validate_current_charge_session))
-        print(f"Current session: {json.dumps(current_session, indent=4)}")
+        self.log_report("Current session", current_session)
+        self.session_active = is_session_running(current_session)
+        # Do this first: The frontend reloads measurements once it sees that the wallbox was updated
+        if self.session_active:
+            await self.recorder.record(charging_status, current_session['Session ID'])
         await update_from_report(system_status)
         await update_from_report(config_status)
         await update_from_report(charging_status)
@@ -267,11 +325,10 @@ class WallboxCommunicator:
         await self.search_for_new_sessions()
         return True
 
-    async def receive_status(self):
-        interval = PROBE_INTERVAL_RUNNING if self.last_state == 3 else PROBE_INTERVAL
+    async def receive_status(self, timeout):
         while True:
             try:
-                data, addr = await asyncio.wait_for(self.sock.recvfrom(), timeout=interval)
+                data, addr = await asyncio.wait_for(self.sock.recvfrom(), timeout=timeout)
             except TimeoutError:
                 return None
             response = data.decode("utf-8")
@@ -284,9 +341,8 @@ class WallboxCommunicator:
                     f"Expected to receive progress report message, but received message did not pass validation, scheduling probe")
                 print(f"Response was {response}")
                 return False
-            report = json.loads(response)
-            print(f"Received status message {report}")
-            if not report.get("E pres", None):
+            if not is_energy_update(response):
+                print(f"Received status message {response}")
                 print("Some state changed (except energy meter), scheduling probe")
                 return False
             return True
@@ -311,14 +367,19 @@ async def main():
     schedule_probe = True
     sock = await asyncudp.create_socket(local_addr=SOURCE, remote_addr=DESTINATION)
     comm = WallboxCommunicator(sock)
-    last_probe = time.time()
+    last_probe = time.monotonic()
+    last_logged = None
     while True:
-        interval = PROBE_INTERVAL_RUNNING if comm.last_state == 3 else PROBE_INTERVAL
-        print(f"Debug: using interval {interval}, state {comm.last_state}")
-        if schedule_probe or (time.time() - last_probe) >= interval:
+        interval = comm.probe_interval()
+        if last_logged != (interval, comm.last_state):
+            print(f"Debug: using interval {interval}, state {comm.last_state}")
+            last_logged = (interval, comm.last_state)
+        remaining = interval - (time.monotonic() - last_probe)
+        if schedule_probe or remaining <= 0:
+            probe_start = time.monotonic()
             if await comm.probe():
-                last_probe = time.time()
-                schedule_probe = False
+                last_probe = probe_start
+                schedule_probe = comm.missed_state_change
                 try:
                     loop = asyncio.get_event_loop()
                     future = loop.run_in_executor(None, urllib.request.urlopen, HEALTHCHECK_URL)
@@ -326,7 +387,7 @@ async def main():
                 except URLError:
                     print("Unable to notify probe success to health checks")
         else:
-            if not await comm.receive_status():
+            if not await comm.receive_status(remaining):
                 schedule_probe = True
 
 

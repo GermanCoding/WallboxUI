@@ -26,6 +26,7 @@ admin.site.site_title = 'Wallbox Admin'
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/charge_sessions/list/', views.ChargeSessionList.as_view()),
+    path('api/measurements/<str:serial>/<int:session_id>/', views.MeasurementList.as_view()),
     path('api/wallboxes/list/', views.WallboxList.as_view()),
     path('api/tokens/list/', views.RFIDTokenList.as_view()),
     path('api/login/', views.LoginView.as_view(), name='knox_login'),

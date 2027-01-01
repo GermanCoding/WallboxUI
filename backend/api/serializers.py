@@ -3,7 +3,7 @@ from django.utils import timezone
 
 from rest_framework import serializers
 
-from api.models import ChargeSession, RFIDToken, Wallbox
+from api.models import ChargeSession, RFIDToken, Wallbox, Measurement
 
 
 class RFIDSerializer(serializers.ModelSerializer):
@@ -14,10 +14,17 @@ class RFIDSerializer(serializers.ModelSerializer):
 
 class ChargeSessionSerializer(serializers.ModelSerializer):
     token = RFIDSerializer()
+    hasMeasurements = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = ChargeSession
         exclude = []
+
+
+class MeasurementSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Measurement
+        exclude = ['id', 'series']
 
 
 class WallboxSerializer(serializers.ModelSerializer):

@@ -1,4 +1,5 @@
 <script>
+import {defineAsyncComponent} from "vue";
 import {session} from "../session.js";
 import {
   download,
@@ -11,6 +12,9 @@ import {
 } from "@/utils";
 
 export default {
+  components: {
+    MeasurementChart: defineAsyncComponent(() => import("./MeasurementChart.vue")),
+  },
   data() {
     return {
       exportTokens: null,
@@ -22,12 +26,14 @@ export default {
       error: null,
       sortBy: [],
       simple_headers: [
+        {title: "Verlauf", key: "chart", sortable: false},
         {title: "Startzeit", key: "started"},
         {title: "Ladedauer", key: "duration"},
         {title: "Geladene Energie", key: "chargedEnergy"},
         {title: "RFID-Karte", key: "authCard"},
       ],
       extended_headers: [
+        {title: "Verlauf", key: "chart", sortable: false},
         {title: "Startzeit", key: "started"},
         {title: "Endzeit", key: "ended"},
         {title: "Ladedauer", key: "duration"},
@@ -42,6 +48,9 @@ export default {
       viewMode: "simple",
       raw_data: [],
       wallboxes: [],
+      chartDialog: false,
+      // The session shown in the dialog
+      chartItem: null,
     }
   },
   methods: {
@@ -190,6 +199,10 @@ export default {
       }).finally(() => {
       })
     },
+    showChart(item) {
+      this.chartItem = item;
+      this.chartDialog = true;
+    },
     required(v) {
       return !!v || 'Eingabe erforderlich'
     },
@@ -212,7 +225,10 @@ export default {
           stopReason: STOP_REASONS[rawItem.stopReason],
           authCard: token,
           sessionID: rawItem.sessionID,
-          wallboxSerial: rawItem.wallboxSerial
+          wallboxSerial: rawItem.wallboxSerial,
+          hasMeasurements: rawItem.hasMeasurements,
+          startedRaw: rawItem.started,
+          endedRaw: rawItem.ended
         });
       });
       return items;
@@ -271,7 +287,40 @@ export default {
         items-per-page="15"
         item-value="sessionID"
       >
+        <template v-slot:item.chart="{ item }">
+          <span :title="item.hasMeasurements ? 'Ladeverlauf anzeigen' : 'Keine Messdaten für diese Sitzung'">
+            <v-btn
+              icon="mdi-chart-line"
+              variant="text"
+              size="small"
+              aria-label="Ladeverlauf anzeigen"
+              :disabled="!item.hasMeasurements"
+              @click="showChart(item)"
+            ></v-btn>
+          </span>
+        </template>
       </v-data-table>
+
+      <v-dialog v-model="chartDialog" max-width="1100" :fullscreen="$vuetify.display.smAndDown" scrollable>
+        <v-card v-if="chartItem" prepend-icon="mdi-chart-line" title="Ladeverlauf">
+          <template v-slot:subtitle>
+            <span class="text-wrap">
+              {{ chartItem.started }} · {{ chartItem.duration }} · {{ chartItem.chargedEnergy }}
+            </span>
+          </template>
+          <template v-slot:append>
+            <v-btn icon="mdi-close" variant="text" aria-label="Schließen" @click="chartDialog = false"></v-btn>
+          </template>
+          <v-card-text>
+            <MeasurementChart
+              :serial="chartItem.wallboxSerial"
+              :session-id="chartItem.sessionID"
+              :start="chartItem.startedRaw"
+              :end="chartItem.endedRaw"
+            />
+          </v-card-text>
+        </v-card>
+      </v-dialog>
 
       <v-alert v-if="error"
                color="error"

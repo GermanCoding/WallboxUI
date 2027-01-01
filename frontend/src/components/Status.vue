@@ -1,4 +1,5 @@
 <script>
+import {defineAsyncComponent} from "vue";
 import {session} from "../session.js";
 import {
   compareTime,
@@ -12,6 +13,9 @@ import {
 } from "@/utils";
 
 export default {
+  components: {
+    MeasurementChart: defineAsyncComponent(() => import("./MeasurementChart.vue")),
+  },
   data() {
     return {
       loading: true,
@@ -68,6 +72,8 @@ export default {
         currentSession: formatkWh(box.currentSession),
         currentHardwareLimit: formatMilliAmpere(box.currentHardwareLimit),
         currentEnergyMeterAtStart: formatkWh(box.currentEnergyMeterAtStart),
+        currentStartTimeRaw: box.currentStartTime,
+        currentEndTimeRaw: box.currentEndTime,
         currentStartTime: currentStart.toLocaleString(),
         currentDuration: formatDuration(durationRaw),
         currentSessionID: box.currentSessionID,
@@ -78,6 +84,7 @@ export default {
         phase1: formatValue(box.phase1_voltage, "V") + " / " + formatValue(box.phase1_current, "A"),
         phase2: formatValue(box.phase2_voltage, "V") + " / " + formatValue(box.phase2_current, "A"),
         phase3: formatValue(box.phase3_voltage, "V") + " / " + formatValue(box.phase3_current, "A"),
+        lastUpdatedRaw: box.lastUpdated,
         last_update: compareTime(box.lastUpdated),
         uptime: "vor " + formatDuration(box.uptime * 1000)
       };
@@ -324,6 +331,21 @@ export default {
                 {{ wallbox.currentSessionStatus }}
               </v-col>
             </v-row>
+          </v-card-text>
+        </v-card>
+      </v-col>
+    </v-row>
+    <v-row v-if="wallbox.currentSessionID != null">
+      <v-col cols="12">
+        <v-card prepend-icon="mdi-chart-line" title="Ladeverlauf" :subtitle="sessionTitle">
+          <v-card-text>
+            <MeasurementChart
+              :serial="wallbox.serial"
+              :session-id="wallbox.currentSessionID"
+              :start="wallbox.currentStartTimeRaw"
+              :end="wallbox.currentEndTimeRaw"
+              :refresh-key="wallbox.lastUpdatedRaw"
+            />
           </v-card-text>
         </v-card>
       </v-col>

@@ -1,13 +1,14 @@
 import datetime
 
 from django import forms
+from django.db.models import Exists, OuterRef
 from django.utils.timezone import get_current_timezone
 from rest_framework import generics, permissions, serializers
 from rest_framework.authentication import BasicAuthentication
 from knox.views import LoginView as KnoxLoginView
 
-from api.models import ChargeSession, Wallbox, RFIDToken
-from api.serializers import ChargeSessionSerializer, WallboxSerializer, RFIDSerializer
+from api.models import ChargeSession, Wallbox, RFIDToken, Measurement, MeasurementSeries
+from api.serializers import ChargeSessionSerializer, WallboxSerializer, RFIDSerializer, MeasurementSerializer
 
 
 def validate(params, param_name, field_type, *args, **kwargs):
@@ -29,7 +30,8 @@ class ChargeSessionList(generics.ListAPIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
-        queryset = ChargeSession.objects.all().order_by('-sessionID')
+        series = MeasurementSeries.objects.filter(wallbox=OuterRef('wallboxSerial'), sessionID=OuterRef('sessionID'))
+        queryset = ChargeSession.objects.annotate(hasMeasurements=Exists(series)).order_by('-sessionID')
         try:
             not_before = validate(self.request.query_params, 'not_before', forms.DateField, required=False,
                                   localize=True)
@@ -51,6 +53,22 @@ class ChargeSessionList(generics.ListAPIView):
                 raise serializers.ValidationError('tokens must be an integer list')
             queryset = queryset.filter(token__in=tokens)
         return queryset
+
+
+class MeasurementList(generics.ListAPIView):
+    """
+    Retrieve everything measured during a (running or finished) charge session, oldest first.
+    The list is empty if nothing was recorded, which is not an error.
+    """
+    model = Measurement
+    serializer_class = MeasurementSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return Measurement.objects.filter(
+            series__wallbox=self.kwargs['serial'],
+            series__sessionID=self.kwargs['session_id'],
+        ).order_by('timestamp')
 
 
 class WallboxList(generics.ListAPIView):
