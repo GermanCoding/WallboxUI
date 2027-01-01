@@ -11,6 +11,12 @@ import {
   tokenToString
 } from "@/utils";
 
+// Table columns which are named differently in the API
+const ORDERING_FIELDS = {
+  authCard: "tokenName",
+  hardwarePowerLimit: "hardwareCurrentLimit",
+}
+
 export default {
   components: {
     MeasurementChart: defineAsyncComponent(() => import("./MeasurementChart.vue")),
@@ -24,7 +30,6 @@ export default {
       exportValid: null,
       loading: true,
       error: null,
-      sortBy: [],
       simple_headers: [
         {title: "Verlauf", key: "chart", sortable: false},
         {title: "Startzeit", key: "started"},
@@ -46,7 +51,11 @@ export default {
         {title: "Wallbox", key: "wallboxSerial"}
       ],
       viewMode: "simple",
+      // Only contains the current page
       raw_data: [],
+      totalItems: 0,
+      // Increased with every request, to detect outdated responses
+      requestID: 0,
       wallboxes: [],
       chartDialog: false,
       // The session shown in the dialog
@@ -54,16 +63,44 @@ export default {
     }
   },
   methods: {
-    fetch() {
+    // Called by the table initially, and whenever the page, the page size or the sorting changes
+    fetchSessions({page, itemsPerPage, sortBy}) {
+      const requestID = ++this.requestID;
+      const params = {};
+      if (sortBy.length) {
+        params.ordering = sortBy.map(({key, order}) =>
+          (order === "desc" ? "-" : "") + (ORDERING_FIELDS[key] ?? key)
+        ).join();
+      }
+      // -1 is "all", which is what we get without a page size
+      const paginate = itemsPerPage > 0;
+      if (paginate) {
+        params.page = page;
+        params.page_size = itemsPerPage;
+      }
       this.loading = true;
-      session.sendGetToAPI("charge_sessions/list/", null).then(response => {
-        this.raw_data = response.data
+      this.error = null;
+      session.sendGetToAPI("charge_sessions/list/", params).then(response => {
+        if (requestID !== this.requestID) {
+          return;
+        }
+        this.raw_data = paginate ? response.data.results : response.data;
+        this.totalItems = paginate ? response.data.count : response.data.length;
       }).catch(error => {
         console.log(error);
+        if (requestID !== this.requestID) {
+          return;
+        }
+        // Don't show the previous page as if it was the requested one
+        this.raw_data = [];
         this.error = error;
       }).finally(() => {
-        this.loading = false;
+        if (requestID === this.requestID) {
+          this.loading = false;
+        }
       })
+    },
+    fetch() {
       session.sendGetToAPI("tokens/list/", null).then(response => {
         this.tokens = response.data
       }).catch(error => {
@@ -277,15 +314,16 @@ export default {
         </v-row>
       </v-container>
 
-      <v-data-table
+      <v-data-table-server
         :headers="headers"
         :items="chargeLogItems"
-        :sort-by="[]"
+        :items-length="totalItems"
         :loading="loading"
         multi-sort
         item-key="sessionID"
         items-per-page="15"
         item-value="sessionID"
+        @update:options="fetchSessions"
       >
         <template v-slot:item.chart="{ item }">
           <span :title="item.hasMeasurements ? 'Ladeverlauf anzeigen' : 'Keine Messdaten für diese Sitzung'">
@@ -299,7 +337,7 @@ export default {
             ></v-btn>
           </span>
         </template>
-      </v-data-table>
+      </v-data-table-server>
 
       <v-dialog v-model="chartDialog" max-width="1100" :fullscreen="$vuetify.display.smAndDown" scrollable>
         <v-card v-if="chartItem" prepend-icon="mdi-chart-line" title="Ladeverlauf">

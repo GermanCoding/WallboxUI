@@ -1,13 +1,15 @@
 import datetime
 
 from django import forms
-from django.db.models import Exists, OuterRef
+from django.db.models import DurationField, Exists, ExpressionWrapper, F, OuterRef, Value
+from django.db.models.functions import Coalesce, Concat, NullIf
 from django.utils.timezone import get_current_timezone
 from rest_framework import generics, permissions, serializers
 from rest_framework.authentication import BasicAuthentication
 from knox.views import LoginView as KnoxLoginView
 
 from api.models import ChargeSession, Wallbox, RFIDToken, Measurement, MeasurementSeries
+from api.pagination import OptionalPagination, StableOrderingFilter
 from api.serializers import ChargeSessionSerializer, WallboxSerializer, RFIDSerializer, MeasurementSerializer
 
 
@@ -23,15 +25,29 @@ class LoginView(KnoxLoginView):
 
 class ChargeSessionList(generics.ListAPIView):
     """
-    Retrieve a list of all charge sessions.
+    Retrieve a list of all charge sessions, newest first.
+    Use page_size and page to only retrieve a part of it, and ordering to sort by one or more of the ordering_fields
+    (separated by commas, prefix with - for descending order).
     """
     model = ChargeSession
     serializer_class = ChargeSessionSerializer
     permission_classes = [permissions.IsAuthenticated]
+    pagination_class = OptionalPagination
+    filter_backends = [StableOrderingFilter]
+    ordering_fields = [
+        'sessionID', 'started', 'ended', 'duration', 'energyMeterAtStart', 'chargedEnergy', 'hardwareCurrentLimit',
+        'stopReason', 'tokenName', 'wallboxSerial',
+    ]
 
     def get_queryset(self):
         series = MeasurementSeries.objects.filter(wallbox=OuterRef('wallboxSerial'), sessionID=OuterRef('sessionID'))
-        queryset = ChargeSession.objects.annotate(hasMeasurements=Exists(series)).order_by('-sessionID')
+        queryset = ChargeSession.objects.select_related('token').annotate(hasMeasurements=Exists(series)).alias(
+            # Only used for sorting
+            duration=ExpressionWrapper(F('ended') - F('started'), output_field=DurationField()),
+            # Same as RFIDToken.__str__
+            tokenName=Coalesce(NullIf('token__name', Value('')),
+                               Concat('token__tokenID', Value('/'), 'token__tokenClass')),
+        )
         try:
             not_before = validate(self.request.query_params, 'not_before', forms.DateField, required=False,
                                   localize=True)

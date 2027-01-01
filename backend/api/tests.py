@@ -13,6 +13,7 @@ from rest_framework.test import APIClient
 from api.management.commands import wallboxIO
 from api.measurements import MeasurementRecorder
 from api.models import ChargeSession, Measurement, MeasurementSeries, RFIDToken, Wallbox
+from api.views import ChargeSessionList
 
 SERIAL = "12345678"
 START = datetime.datetime(2027, 1, 1, 12, 0, tzinfo=datetime.timezone.utc)
@@ -241,3 +242,76 @@ class ApiTest(TestCase):
     def test_session_list_has_measurements(self):
         response = self.client.get("/api/charge_sessions/list/")
         self.assertEqual({s["sessionID"]: s["hasMeasurements"] for s in response.json()}, {7: True, 8: False})
+
+
+class ChargeSessionListTest(TestCase):
+    URL = "/api/charge_sessions/list/"
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(get_user_model().objects.create_user("test"))
+        wallbox = Wallbox.objects.create(serial=SERIAL)
+        # Sorted by what is displayed: "1/1", "Anna", "Zoe"
+        self.tokens = [RFIDToken.objects.create(tokenID=str(i), tokenClass="1", name=name)
+                       for i, name in [(3, "Zoe"), (1, ""), (2, "Anna")]]
+        # Durations in minutes, deliberately not in the order of the session IDs
+        for session_id, minutes in enumerate([30, 600, 90, 30, 30, 100, 5], start=1):
+            started = START + datetime.timedelta(days=session_id)
+            ChargeSession.objects.create(
+                sessionID=session_id, hardwareCurrentLimit=16000, energyMeterAtStart=0, chargedEnergy=minutes * 100,
+                started=started, ended=started + datetime.timedelta(minutes=minutes),
+                token=self.tokens[session_id % 3], wallboxSerial=wallbox)
+
+    def get_ids(self, **params):
+        response = self.client.get(self.URL, params)
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        return [s["sessionID"] for s in (data["results"] if "page_size" in params else data)]
+
+    def test_everything_without_page_size(self):
+        self.assertEqual(self.get_ids(), [7, 6, 5, 4, 3, 2, 1])
+
+    def test_pages(self):
+        for page, expected in [(1, [7, 6, 5]), (2, [4, 3, 2]), (3, [1])]:
+            with self.subTest(page=page):
+                response = self.client.get(self.URL, {"page_size": 3, "page": page}).json()
+                self.assertEqual(response["count"], 7)
+                self.assertEqual([s["sessionID"] for s in response["results"]], expected)
+        self.assertEqual(self.client.get(self.URL, {"page_size": 3, "page": 4}).status_code, 404)
+
+    def test_empty(self):
+        ChargeSession.objects.all().delete()
+        response = self.client.get(self.URL, {"page_size": 3, "page": 1})
+        self.assertEqual((response.status_code, response.json()["count"], response.json()["results"]), (200, 0, []))
+
+    def test_ordering(self):
+        for ordering, expected in [
+            ("started", [1, 2, 3, 4, 5, 6, 7]),
+            ("duration", [7, 5, 4, 1, 3, 6, 2]),
+            ("-duration", [2, 6, 3, 5, 4, 1, 7]),
+            ("chargedEnergy", [7, 5, 4, 1, 3, 6, 2]),
+            ("tokenName", [7, 4, 1, 5, 2, 6, 3]),
+            ("-tokenName,started", [3, 6, 2, 5, 1, 4, 7]),
+            ("token__name", [7, 6, 5, 4, 3, 2, 1]),
+        ]:
+            with self.subTest(ordering=ordering):
+                self.assertEqual(self.get_ids(ordering=ordering), expected)
+
+    def test_all_ordering_fields(self):
+        for field in ChargeSessionList.ordering_fields:
+            with self.subTest(field=field):
+                self.assertEqual(len(self.get_ids(ordering=field, page_size=3)), 3)
+
+    def test_pages_are_disjoint_if_values_are_equal(self):
+        ids = [i for page in range(1, 8) for i in self.get_ids(ordering="stopReason", page_size=1, page=page)]
+        self.assertEqual(ids, [7, 6, 5, 4, 3, 2, 1])
+
+    def test_filters_apply_to_count(self):
+        response = self.client.get(self.URL, {"page_size": 1, "tokens": self.tokens[0].id}).json()
+        self.assertEqual((response["count"], [s["sessionID"] for s in response["results"]]), (2, [6]))
+
+    def test_query_count(self):
+        with self.assertNumQueries(1):
+            self.get_ids()
+        with self.assertNumQueries(2):
+            self.get_ids(page_size=5)
